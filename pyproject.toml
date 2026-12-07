@@ -1,0 +1,27 @@
+[project]
+name = "uni-alerts"
+version = "0.1.0"
+requires-python=">=3.12"
+dependencies = []
+
+[tool.uv.workspace]
+members = ["packages/alerts-core", "services/scraper"]
+
+[dependency-groups]
+dev = ["pytest", "pytest-asyncio", "ruff", "respx", "alembic"]
+
+[tool.pytest.ini_options]
+testpaths = ["packages", "services"]
+addopts = "--import-mode=importlib"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "RUF"]
+ignore = ["RUF001", "RUF002", "RUF003", "E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["alerts_core", "scraper"]

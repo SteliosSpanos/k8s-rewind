@@ -1,0 +1,17 @@
+[project]
+name = "scraper"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+  "alerts-core",
+  "httpx",
+  "feedparser",
+  "pydantic-settings",
+]
+
+[tool.uv.sources]
+alerts-core = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
