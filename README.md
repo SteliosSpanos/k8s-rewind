@@ -1,12 +1,15 @@
-# UniWA Alerts
+# k8s-rewind
 
-**New university announcements on Telegram, filtered by what each student follows.**
+**A real service on Kubernetes, and change-aware incident tooling built for it.**
 
-UniWA Alerts watches the University of West Attica department sites. When a new announcement is posted, it sends it on Telegram to every student who follows that source, category or keyword. It is a small multi-service system that runs on Kubernetes and serves real users (GDG on Campus UniWA members first).
+This project has two parts:
 
-The project is also a platform-engineering playground. The app is the workload. The interesting parts are how it is deployed, observed, broken on purpose and recovered.
+- **UniWA Alerts:** the workload. It watches the University of West Attica department sites, and when a new announcement is posted it sends it on Telegram to every student who follows that source, category or keyword. It is a small multi-service system that runs on Kubernetes and serves real users (GDG on Campus UniWA members first).
+- **Rewind** _(planned)_: a Go controller that records every cluster change. When an alert fires, it ranks the recent changes as likely causes. It is generic and knows nothing about UniWA Alerts.
 
-> **Status:** early development. The `scraper` and shared core are built and tested. The queue, `notifier`, `api` and Kubernetes deployment are next. Sections marked _(planned)_ describe the target design, not running code.
+The app gives Rewind real traffic, real alerts and real incidents. The [failure scenarios](#failure-scenarios) break it on purpose to measure how often Rewind finds the cause.
+
+> **Status:** early development. The `scraper` and shared core are built and tested. The queue, `notifier`, `api`, Kubernetes deployment and Rewind are next. Sections marked _(planned)_ describe the target design, not running code.
 
 ---
 
@@ -90,6 +93,7 @@ Each decision lists what was chosen, the alternatives, why, and what it costs. D
 | D2 | [Alembic migrations, run separately](#d2-alembic-migrations-run-separately-from-the-services) | 2026-12-07 |
 | D3 | [First scrape is a silent baseline](#d3-first-scrape-of-a-source-is-a-silent-baseline) | 2026-12-07 |
 | D4 | [Edited posts are ignored](#d4-edited-posts-are-ignored)                  | 2026-12-07 |
+| D5 | [One repo for the app, Rewind and the agent](#d5-one-repo-for-the-app-rewind-and-the-agent) | 2026-12-07 |
 
 ### D1. Async SQLAlchemy + asyncpg
 
@@ -118,6 +122,13 @@ Each decision lists what was chosen, the alternatives, why, and what it costs. D
 - **Alternatives:** upsert with a content hash and no re-notify (stored text stays current, but adds `content_hash` / `updated_at` and more logic); upsert and re-notify on change (users get spammed by typo fixes).
 - **Why:** simplest correct dedup; `RETURNING` gives exactly the new IDs to queue. Safe when two scraper pods overlap during a rolling update: the unique constraint decides, and only one pod gets each new ID. The link always points to the live post, so users see the current text.
 - **Cost:** stored title and summary can go stale. That matters if keyword matching ever runs on old rows, or if an edit adds a keyword after the first scrape. Revisit if users report missed "updated" announcements.
+
+### D5. One repo for the app, Rewind and the agent
+
+- **Decision:** UniWA Alerts, Rewind and the phase 3 on-call agent live in this one repo. The Python app stays at the root (uv workspace); Rewind lives in `rewind/` as its own Go module with its own `go.mod`; the agent will live in `oncall-agent/`.
+- **Alternatives:** separate repos per project (cleaner if Rewind is to be installed on its own, but each repo tells only half the story); a monorepo with the app moved into an `app/` folder (tidier root, but every path in uv, Alembic, the Makefile, compose and Dockerfiles changes for no real gain).
+- **Why:** the point of the project is the combination: a real service, and incident tooling evaluated against its real and injected failures. One repo keeps that story, the failure scenarios and the results in one place, and one commit can change a manifest and the scenario that breaks it.
+- **Cost:** Rewind's genericness is no longer enforced by a repo boundary. Rule: nothing in `rewind/` imports or names app code. CI needs path filters so a Go change doesn't rebuild the Python images, and the reverse. If Rewind is ever published on its own, split it out with `git filter-repo --subdirectory-filter rewind`.
 
 ---
 
@@ -151,7 +162,7 @@ _(planned)_ kube-prometheus-stack (Prometheus, Grafana, Alertmanager). Every ser
 
 ## Failure Scenarios
 
-Each scenario is a script in `chaos/` that injects the failure, waits, and records what happened. They feed the evaluation of **Rewind**, a separate change-aware incident tool.
+Each scenario is a script in `chaos/` that injects the failure, waits, and records what happened. They are how **Rewind** is evaluated: is the injected change in its top 3 suspects, compared with a naive "most recent change wins" baseline?
 
 1. Bad image tag (`notifier`) · 2. Wrong Redis URL in ConfigMap · 3. Memory limit too low (`scraper` OOMKilled) · 4. Deleted or misnamed Service · 5. NetworkPolicy blocks `api` → Postgres · 6. Secret rotated with a wrong DB password · 7. Replicas scaled to 0 · 8. Bad readiness probe path · 9. Upstream feed changes (scraper finds nothing) · 10. Telegram rate limiting (queue backs up) · 11. Postgres PVC full · 12. Node drained or killed · 13. CPU limit too low under load · 14. Wrong timezone/env causing duplicate notifications
 
@@ -183,6 +194,9 @@ Each scenario is a script in `chaos/` that injects the failure, waits, and recor
 ├── migrations/                # Alembic revisions (run as a Job, never at service start)
 ├── deploy/                    # k8s manifests, Helm chart, Terraform (planned)
 ├── observability/             # dashboards, alert rules (planned)
+├── chaos/                     # failure-scenario scripts (planned)
+├── rewind/                    # Rewind: Go controller, own go.mod, no app imports (planned)
+├── oncall-agent/              # phase 3 AI on-call agent (planned)
 ├── .github/workflows/         # CI (planned)
 ├── docker-compose.yml         # local Postgres on host port 5433
 ├── Makefile
