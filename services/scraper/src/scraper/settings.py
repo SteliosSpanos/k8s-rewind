@@ -10,3 +10,4 @@ class ScraperSettings(BaseSettings):
     interval_seconds: int = 300
     timeout_seconds: float = 20.0
     max_bytes: int = 5_000_000
+    http_port: int = 8000

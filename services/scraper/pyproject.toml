@@ -7,6 +7,9 @@ dependencies = [
   "httpx",
   "feedparser",
   "pydantic-settings",
+  "prometheus-client",
+  "fastapi",
+  "uvicorn",
 ]
 
 [tool.uv.sources]

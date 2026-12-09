@@ -53,6 +53,7 @@ class Fetcher:
             # If status code is 4xx or 5xx it raises httpx.HTTPStatusError
             response.raise_for_status()
             content = bytearray()
+            # Async iterator for chunks that might not have arrived yet
             async for chunk in response.aiter_bytes():
                 content.extend(chunk)
                 if len(content) > self.max_bytes:
