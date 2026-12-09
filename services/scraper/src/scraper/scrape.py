@@ -7,6 +7,7 @@ from alerts_core.models import SourceState
 from scraper.fetch import Fetcher
 from scraper.sources.base import Source
 from scraper.store import get_state, insert_new
+from scraper.metrics import CYCLE_DURATION, FETCHES, NEW_ANNOUNCEMENTS, LAST_SUCCESS
 
 log = structlog.get_logger()
 
@@ -46,6 +47,7 @@ async def scrape_source(
                 log.info("baseline_stored", source=source.id, count=len(new_ids))
                 new_ids = []
 
+            # When the 'with' block ends, the updates are automatically commited in the DB
             state.etag = page.etag
             state.last_modified = page.last_modified
             state.initialized = True
@@ -58,19 +60,29 @@ async def scrape_source(
         not_modified=page.not_modified,
         new=len(new_ids),
     )
+
+    # After every fetch update the metrics
+    outcome = "not_modified" if page.not_modified else "ok"
+    FETCHES.labels(source=source.id, outcome=outcome).inc()
+    NEW_ANNOUNCEMENTS.labels(source=source.id).inc(len(new_ids))
+    LAST_SUCCESS.labels(source=source.id).set_to_current_time()
+    
     return new_ids
 
 
 async def run_cycle(sources: list[Source], fetcher: Fetcher, sessions: Sessions) -> int:
     """Scrape every source. One failure does not stop the rest. Return failures"""
     failures = 0
-    for source in sources:
-        try:
-            await scrape_source(source, fetcher, sessions)
-        except Exception as e:
-            failures += 1
-            log.exception("source_failed", source=source.id)
-            await _record_error(sessions, source.id, repr(e))
+    # Context manager of Histogram that counts automatically how much time the loop takes
+    with CYCLE_DURATION.time():
+        for source in sources:
+            try:
+                await scrape_source(source, fetcher, sessions)
+            except Exception as e:
+                failures += 1
+                FETCHES.labels(source=source.id, outcome="error").inc()
+                log.exception("source_failed", source=source.id)
+                await _record_error(sessions, source.id, repr(e))
     return failures
 
 
