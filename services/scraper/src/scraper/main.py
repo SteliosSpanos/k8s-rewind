@@ -4,6 +4,7 @@ import contextlib
 import signal
 import sys
 
+import uvicorn
 import httpx
 import structlog
 
@@ -15,6 +16,8 @@ from scraper.scrape import run_cycle
 from scraper.settings import ScraperSettings
 from scraper.sources.base import Source
 from scraper.sources.ice import IceSource
+from scraper.metrics import init_source_metrics
+from scraper.server import Heartbeat, make_app, make_server
 
 log = structlog.get_logger()
 
@@ -36,6 +39,14 @@ async def run(once: bool) -> int:
     sessions = make_session_factory(engine)
     sources: list[Source] = [IceSource()]
     failures = 0
+    init_source_metrics([s.id for s in sources])
+    heartbeat = Heartbeat(max_age_seconds=2 * settings.interval_seconds + settings.timeout_seconds)
+    server: uvicorn.Server | None = None
+    server_task: asyncio.Task[None] | None = None 
+
+    if not once:
+        server = make_server(make_app(heartbeat), settings.http_port)
+        server_task = asyncio.create_task(server.serve())
 
     try:
         async with httpx.AsyncClient(
@@ -49,6 +60,7 @@ async def run(once: bool) -> int:
 
             while not stop.is_set():
                 failures = await run_cycle(sources, fetcher, sessions)
+                heartbeat.beat()
                 if once:
                     break
 
@@ -57,6 +69,9 @@ async def run(once: bool) -> int:
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(stop.wait(), settings.interval_seconds)
     finally:
+        if server is not None and server_task is not None:
+            server.should_exit = True 
+            await server_task
         await engine.dispose()
         log.info("scraper_stopped")
     return 1 if failures else 0
