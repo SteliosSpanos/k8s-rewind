@@ -9,7 +9,7 @@ This project has two parts:
 
 The app gives Rewind real traffic, real alerts and real incidents. The [failure scenarios](#failure-scenarios) break it on purpose to measure how often Rewind finds the cause.
 
-> **Status:** early development. The `scraper` and shared core are built and tested. The queue, `notifier`, `api`, Kubernetes deployment and Rewind are next. Sections marked _(planned)_ describe the target design, not running code.
+> **Status:** early development. The `scraper` (with health checks, metrics and a container image) and the shared core are built and tested. The queue, `notifier`, `api`, Kubernetes deployment and Rewind are next. Sections marked _(planned)_ describe the target design, not running code.
 
 ---
 
@@ -94,6 +94,9 @@ Each decision lists what was chosen, the alternatives, why, and what it costs. D
 | D3 | [First scrape is a silent baseline](#d3-first-scrape-of-a-source-is-a-silent-baseline) | 2026-12-07 |
 | D4 | [Edited posts are ignored](#d4-edited-posts-are-ignored)                  | 2026-12-07 |
 | D5 | [One repo for the app, Rewind and the agent](#d5-one-repo-for-the-app-rewind-and-the-agent) | 2026-12-07 |
+| D6 | [Health server inside the scraper's event loop](#d6-health-server-inside-the-scrapers-event-loop) | 2026-12-10 |
+| D7 | [Liveness means the loop is alive](#d7-liveness-means-the-loop-is-alive) | 2026-12-10 |
+| D8 | [Images ship only the virtualenv](#d8-images-ship-only-the-virtualenv) | 2026-12-10 |
 
 ### D1. Async SQLAlchemy + asyncpg
 
@@ -130,6 +133,27 @@ Each decision lists what was chosen, the alternatives, why, and what it costs. D
 - **Why:** the point of the project is the combination: a real service, and incident tooling evaluated against its real and injected failures. One repo keeps that story, the failure scenarios and the results in one place, and one commit can change a manifest and the scenario that breaks it.
 - **Cost:** Rewind's genericness is no longer enforced by a repo boundary. Rule: nothing in `rewind/` imports or names app code. CI needs path filters so a Go change doesn't rebuild the Python images, and the reverse. If Rewind is ever published on its own, split it out with `git filter-repo --subdirectory-filter rewind`.
 
+### D6. Health server inside the scraper's event loop
+
+- **Decision:** the scraper runs uvicorn + FastAPI as a task in its own event loop, serving `/healthz`, `/ready` and `/metrics`. uvicorn's signal capture is disabled by overriding `Server.capture_signals`, so `main.py` alone handles `SIGTERM`.
+- **Alternatives:** `prometheus_client.start_http_server` (separate thread, metrics only, no health logic); a hand-written `asyncio.start_server` handler (no dependencies, but own HTTP parsing); a sidecar.
+- **Why:** one process, same stack as the future `api`, and a blocked event loop also stops answering probes.
+- **Cost:** two extra dependencies, and `capture_signals` is not a public uvicorn API, so it must be re-checked on upgrades.
+
+### D7. Liveness means the loop is alive
+
+- **Decision:** `/healthz` returns 503 when no cycle has finished for `2 × interval + timeout`. A failed scrape still counts as a finished cycle. `/ready` always returns 200.
+- **Alternatives:** fail liveness when scrapes fail; check the database in `/healthz` or `/ready`.
+- **Why:** restarting the pod fixes a hung loop, not a broken upstream site or database. The scraper receives no traffic, so readiness has nothing to protect.
+- **Cost:** a scraper that fails every cycle looks healthy to Kubernetes. It must be caught by an alert on `scraper_last_success_timestamp_seconds`.
+
+### D8. Images ship only the virtualenv
+
+- **Decision:** multi-stage build. Dependencies and workspace packages are installed non-editable into `.venv`, and the runtime stage copies only that, running as UID 10001.
+- **Alternatives:** single stage with uv and sources (simpler, bigger); copy sources plus editable install.
+- **Why:** no build tools or source tree in the runtime image, and cached dependency layers.
+- **Cost:** every workspace member's `pyproject.toml` must be copied in each Dockerfile, and both stages must use the same base image.
+
 ---
 
 ## Reliability & Delivery Semantics
@@ -139,7 +163,7 @@ Each decision lists what was chosen, the alternatives, why, and what it costs. D
 | Duplicate announcements          | Unique `(source_id, external_id)`; dedup key for ice.uniwa.gr is the WordPress post ID from `<guid>` (`?p=…`). |
 | Two scrapers overlap briefly     | The unique constraint decides; only one pod gets each new ID back.                                             |
 | Upstream breaks silently         | Empty feed raises `EmptyFeed`; `source_state.last_ok_at` / `last_error` record health.                          |
-| Politeness to the site           | One scraper replica, one request per source every ~5 min, conditional requests, clear User-Agent with contact.  |
+| Politeness to the site           | One scraper replica, one request per source every ~5 min, conditional requests, clear User-Agent with contact. `robots.txt` allows `/feed/` (checked 2026-12-10).  |
 | Duplicate Telegram messages _(planned)_ | `deliveries` row, unique `(announcement_id, chat_id)`, status `pending` → `sent`; `XACK` only after sending. |
 | Crashed notifier _(planned)_     | Stuck stream entries are reclaimed with `XAUTOCLAIM`.                                                          |
 | Telegram rate limits _(planned)_ | Respect `retry_after` on `429`, exponential backoff with jitter.                                               |
@@ -151,7 +175,9 @@ The crash window between `pending` and `sent` is a trade-off between at-least-on
 
 ## Observability & SLOs
 
-_(planned)_ kube-prometheus-stack (Prometheus, Grafana, Alertmanager). Every service exposes `/metrics`.
+The `scraper` exposes `/metrics`: `scraper_fetch_total{source,outcome}`, `scraper_new_announcements_total`, `scraper_last_success_timestamp_seconds` and `scraper_cycle_duration_seconds`.
+
+_(planned)_ kube-prometheus-stack (Prometheus, Grafana, Alertmanager).
 
 | SLO                     | Target                                                   | SLI                                    |
 | ----------------------- | -------------------------------------------------------- | -------------------------------------- |
@@ -190,7 +216,9 @@ Each scenario is a script in `chaos/` that injects the failure, waits, and recor
 │           ├── sources/       # one file per source (base.py = interface, ice.py)
 │           ├── fetch.py       # conditional HTTP fetch with size limit
 │           ├── scrape.py      # one cycle over all sources
-│           └── store.py       # insert + source_state update in one transaction
+│           ├── store.py       # insert + source_state update in one transaction
+│           ├── metrics.py     # Prometheus metric definitions
+│           └── server.py      # /healthz, /ready, /metrics
 ├── migrations/                # Alembic revisions (run as a Job, never at service start)
 ├── deploy/                    # k8s manifests, Helm chart, Terraform (planned)
 ├── observability/             # dashboards, alert rules (planned)
@@ -217,7 +245,14 @@ make migrate              # alembic upgrade head
 make scrape               # run one scrape cycle
 ```
 
-Run the long-running loop with `uv run python -m scraper`.
+Run the long-running loop with `uv run python -m scraper`. It serves `/healthz`, `/ready` and `/metrics` on port 8000.
+
+To run it as a container:
+
+```bash
+make image                # build scraper:dev
+make run-image            # host network, reads .env
+```
 
 **Reset:**
 
@@ -239,6 +274,7 @@ Run the long-running loop with `uv run python -m scraper`.
 | `SCRAPER_INTERVAL_SECONDS`  | scraper       | `300`   | Time between cycles                                      |
 | `SCRAPER_TIMEOUT_SECONDS`   | scraper       | `20.0`  | HTTP timeout                                             |
 | `SCRAPER_MAX_BYTES`         | scraper       | `5000000` | Max response size                                      |
+| `SCRAPER_HTTP_PORT`         | scraper       | `8000`  | Health and metrics port                                  |
 | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | docker-compose | — | Local DB only |
 
 ---
@@ -265,7 +301,7 @@ Only the Telegram chat ID and the user's subscriptions are stored. `/delete` era
 ## Roadmap
 
 - [x] `alerts-core`, first migration, `scraper` for ice.uniwa.gr with conditional requests, JSON logs, `SIGTERM` shutdown, unit + DB tests
-- [ ] `/healthz` + `/metrics` on the scraper, scraper Dockerfile, `robots.txt` check
+- [x] `/healthz` + `/metrics` on the scraper, scraper Dockerfile, `robots.txt` check
 - [ ] Deploy to k3d by hand (Postgres StatefulSet, scraper Deployment, ConfigMap, Secret, probes, limits) and break it on purpose
 - [ ] Redis + `notifier` (Telegram to one user)
 - [ ] `api` + sign-ups, launch to GDG members

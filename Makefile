@@ -1,4 +1,4 @@
-.PHONY: install db db-reset migrate test lint fmt scrape
+.PHONY: install db db-reset migrate test lint fmt scrape image run-image
 
 install:
 	uv sync --all-packages
@@ -25,3 +25,9 @@ fmt:
 
 scrape:
 	uv run python -m scraper --once
+
+image:
+	docker build -f services/scraper/Dockerfile -t scraper:dev .
+
+run-image:
+	docker run --rm --env-file .env --network host scraper:dev

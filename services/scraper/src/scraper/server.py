@@ -8,8 +8,10 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 
 HOST = "0.0.0.0"
 
+
 class Heartbeat:
     """The loop calls beat() after every cycle. /healthz checks its age"""
+
     def __init__(self, max_age_seconds: float) -> None:
         self.max_age_seconds = max_age_seconds
         # Startup counts as a beat, so the first cycle has time to finish
@@ -19,7 +21,7 @@ class Heartbeat:
         self.last = time.monotonic()
 
     def is_alive(self, now: float | None = None) -> bool:
-        now = time.monotonic() if now is None else now 
+        now = time.monotonic() if now is None else now
         return now - self.last < self.max_age_seconds
 
 
@@ -39,7 +41,7 @@ def make_app(heartbeat: Heartbeat) -> FastAPI:
 
     @app.get("/ready")
     async def ready() -> dict[str, str]:
-        # Scraper serves no traffic, so nothing to gate on 
+        # Scraper serves no traffic, so nothing to gate on
         return {"status": "ok"}
 
     @app.get("/metrics")
@@ -48,11 +50,14 @@ def make_app(heartbeat: Heartbeat) -> FastAPI:
 
     return app
 
+
 class _Server(uvicorn.Server):
     """uvicorn without its signal handlers: main.py owns SIGTERM"""
+
     @contextlib.contextmanager
     def capture_signals(self) -> Iterator[None]:
-        yield 
+        yield
+
 
 def make_server(app: FastAPI, port: int) -> uvicorn.Server:
     config = uvicorn.Config(

@@ -5,9 +5,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from alerts_core.models import SourceState
 from scraper.fetch import Fetcher
+from scraper.metrics import CYCLE_DURATION, FETCHES, LAST_SUCCESS, NEW_ANNOUNCEMENTS
 from scraper.sources.base import Source
 from scraper.store import get_state, insert_new
-from scraper.metrics import CYCLE_DURATION, FETCHES, NEW_ANNOUNCEMENTS, LAST_SUCCESS
 
 log = structlog.get_logger()
 
@@ -66,7 +66,7 @@ async def scrape_source(
     FETCHES.labels(source=source.id, outcome=outcome).inc()
     NEW_ANNOUNCEMENTS.labels(source=source.id).inc(len(new_ids))
     LAST_SUCCESS.labels(source=source.id).set_to_current_time()
-    
+
     return new_ids
 
 

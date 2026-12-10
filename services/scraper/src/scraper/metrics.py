@@ -14,7 +14,7 @@ NEW_ANNOUNCEMENTS = Counter(
 
 LAST_SUCCESS = Gauge(
     "scraper_last_success_timestamp_seconds",
-    "Unix time of the last sucessful scrape",
+    "Unix time of the last successful scrape",
     ["source"],
 )
 
@@ -25,6 +25,7 @@ CYCLE_DURATION = Histogram(
 )
 
 OUTCOMES = ("ok", "not_modified", "error")
+
 
 def init_source_metrics(source_ids: list[str]) -> None:
     """Create every label set at 0 so rate() works before the first error"""
